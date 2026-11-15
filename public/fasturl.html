@@ -1,0 +1,57 @@
+<html>
+<head><title>Url creator</title>
+<style>
+table{
+padding:10px;
+align-itmes:center;
+display:flex;
+font-size:20px;
+color:green;
+font-weight:bolder;
+margin:10px;
+border-radius:20px;
+border-color:red;
+border-style: solid;
+
+}
+input{
+border-radius:25px;
+font-size:20px;
+margin:20px;
+
+}
+</style>
+</head>
+<body>
+<table>
+<tr><td>Streamer</td><td><input type="text" id="streamer"/></td></tr>
+<tr><td>Twitch</td><td><input type="text" id="twitch-name"/></td></tr>
+<tr><td>Kick</td><td><input type="text" id="kick-name"/></td></tr>
+<tr><td>YouNow ID</td><td><input type="text" id="younow-id"/></td></tr>
+<tr><td  colspan="2"><center><button onclick="createurl()">create</button></center></td></tr>
+
+</table>
+<div id="output">
+testing
+</div>
+<script>
+<!--
+var url="https://swan-tight-porpoise.ngrok-free.app/public/nathan/bot.html?TwitchId="+"&streamer="+"&YnId="+
+"";
+function createurl(){
+const txtstreamer = document.getElementById("streamer").value; 
+const txtTwitch = document.getElementById("twitch-name").value; const txtkick = document.getElementById("kick-name").value;
+ const txtYN = document.getElementById("younow-id").value
+ 
+var url="https://swan-tight-porpoise.ngrok-free.app/public/nathan/bot.html?TwitchId="+txtTwitch+"&streamer="+txtstreamer+"&YnId="+txtYN+
+"" 
+console.log(url);
+var output= document.getElementById("output");
+output.innerHTML = "<a href=" + url+">Click here</a>";
+}
+
+
+//-->
+</script>
+</body>
+</html>
