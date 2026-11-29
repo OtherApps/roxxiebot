@@ -27,7 +27,16 @@ class FileCoordinator {
     this.activeReads = 0;
     this.writeQueue = [];
   }
+const mysql = require('mysql2/promise');
 
+const pool = mysql.createPool({
+  host: 'localhost',
+  user: '',
+  password: '',
+  database: 'test',
+  waitForConnections: true,
+  connectionLimit: 10
+});
   // Safe read: Waits for active writes to finish, then blocks new writes until done
   async safeRead(filePath) {
     // Wait for any ongoing write operations to clear out
@@ -125,7 +134,11 @@ app.use(express.json({
         req.rawBody = buf;
     }
 }));
-
+app.get('/db/',async(req,res)=>{
+	const dbName=(req.query.db||'roxxietoxxic_november_2025_points')
+	Sql_GetAllUsers(dbName).then(rows => {
+    res.send(rows)
+});
 
 
 app.get("/kick/", (req, res) => {
@@ -2526,4 +2539,120 @@ appendToJsonFile(fname,data)
 	})
 */
 	
+}
+
+async function checkiftest(dbname){
+	var sqlifexist = "SHOW TABLES LIKE '" +dbname+"'";
+
+  const connection = await mysql.createConnection({
+	  host: 'localhost',
+	  user: '',
+	  password: '',
+	  dwaitForConnections: true,
+	  database: 'test',
+	  connectionLimit: 10
+	  
+  });
+
+	  
+		try{
+			const [result] = await connection.execute(sqlifexist);
+		var row =result.length;
+		if(row!=0){
+			
+			return 1 
+		}
+		else{
+			ifsqlexist(dbname);
+		
+			return 0
+		}
+		}
+		
+	catch (err) {
+    console.error('Error inserting data:', err);
+  } finally {
+    // 4. Close the connection
+    await connection.end();
+  }
+  
+}
+
+
+async function insertData(request, response, filepath, data) {
+
+console.log("here");
+
+    const connection = await mysql.createConnection({
+        host: 'localhost',
+        user: '',
+        password: '',
+        database: 'test'
+    });
+
+    try {
+
+
+        const createSQL = `
+            CREATE TABLE IF NOT EXISTS \`${filepath}\` (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                username VARCHAR(255),
+                stars INT DEFAULT 0,
+                stickers INT DEFAULT 0,
+                etad INT DEFAULT 0,
+                notes TEXT
+            )
+        `;
+
+        await connection.execute(createSQL);
+
+        // Convert object to array if necessary
+        if (!Array.isArray(data)) {
+            data = [data];
+        }
+
+        // Insert data
+        const insertSQL = `
+            INSERT INTO \`${filepath}\`
+            (username, stars, stickers, etad, notes)
+            VALUES (?, ?, ?, ?, ?)
+        `;
+
+        for (const user of data) {
+
+            const values = [
+                user.username ?? "test",
+                user.stars ?? 0,
+                user.stickers ?? 0,
+                user.etad ?? 0,
+                user.notes ?? ""
+            ];
+
+            const [result] = await connection.execute(insertSQL, values);
+			console.log(" " + filepath+ " " )
+            console.log("Inserted successfully:", result.insertId);
+        }
+
+    } catch (err) {
+
+        console.error("Database error:", err.message);
+
+    } finally {
+
+        await connection.end();
+    }
+}
+async function Sql_GetAllUsers(dbName) {
+  try {
+    const [rows] = await pool.query('SELECT * FROM `' + dbName +"`");
+
+//console.log(rows);
+
+return rows;
+
+  } catch (err) {
+	console.log(err);
+	
+	return ("something went wrong")
+  }
 }
