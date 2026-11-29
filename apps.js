@@ -95,8 +95,8 @@ const crypto = require("crypto");
 
 
 // Backend stuff  
-const CLIENT_ID = "01KZ9X9K5XRY9QNF5VJQT4RARG";
-const CLIENT_SECRET = "805f28320e884ea60e5a78d1b2a8567fcde8191c81d0480c2d6e15c9cf12d139";
+const CLIENT_ID = "";
+const CLIENT_SECRET = "";
 
 
 const CHANNEL_NAME="RoxxieToxxic"
