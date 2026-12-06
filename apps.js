@@ -5,12 +5,16 @@
 
 
 */
-const http = require("http");
 
+const http = require("http");
+require('dotenv').config();
 var express =  require('express'); 
 var app = express(); 
 const bodyParser= require('body-parser');
-
+const NodeCache = require('node-cache');
+const cache = new NodeCache({ stdTTL: 600 }); // Cache for 10 minutes
+//import { getWeatherDescription } from './weatherCodes.js';
+const { getWeatherDescription } = require('./weatherCodes.js');
 var jsonsave
 var found=false;
 const path2 = require('path');
@@ -20,6 +24,19 @@ const fs1 = require("fs")
 const fs = require("fs").promises;
 const fs3 = require("fs").promises;
 const path3 = require("path");
+const fileQueues = new Map();
+var RunningCurrently =[];
+
+const mysql = require('mysql2/promise');
+
+const pool = mysql.createPool({
+  host: 'localhost',
+  user: 'root',
+  password: 'james1234',
+  database: 'test',
+  waitForConnections: true,
+  connectionLimit: 10
+});
 
 class FileCoordinator {
   constructor() {
@@ -27,16 +44,7 @@ class FileCoordinator {
     this.activeReads = 0;
     this.writeQueue = [];
   }
-const mysql = require('mysql2/promise');
 
-const pool = mysql.createPool({
-  host: 'localhost',
-  user: '',
-  password: '',
-  database: 'test',
-  waitForConnections: true,
-  connectionLimit: 10
-});
   // Safe read: Waits for active writes to finish, then blocks new writes until done
   async safeRead(filePath) {
     // Wait for any ongoing write operations to clear out
@@ -134,11 +142,101 @@ app.use(express.json({
         req.rawBody = buf;
     }
 }));
+
+
 app.get('/db/',async(req,res)=>{
 	const dbName=(req.query.db||'roxxietoxxic_november_2025_points')
 	Sql_GetAllUsers(dbName).then(rows => {
     res.send(rows)
 });
+	
+	
+})
+app.get('/api/weather', async (req, res) => {
+
+    const city = (req.query.city || 'Cardiff').trim();
+    const countryCode = (req.query.country || 'GB').trim().toUpperCase();
+
+    const cacheKey = `${city.toLowerCase()}_${countryCode}`;
+
+    const cachedData = cache.get(cacheKey);
+
+    if (cachedData) {
+        return res.json({
+            source: 'cache',
+            data: cachedData
+        });
+    }
+
+    try {
+
+        // 1. Geocode the city
+        const geoUrl =
+            `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&countryCode=${countryCode}`;
+
+        const geoRes = await fetch(geoUrl);
+        const geoData = await geoRes.json();
+
+        if (!geoRes.ok) {
+            throw new Error('Geocoding service failed');
+        }
+
+        if (!geoData.results?.length) {
+            return res.status(404).json({
+                error: `City '${city}' not found`
+            });
+        }
+
+        const {
+            name,
+            admin1,
+            country,
+            latitude,
+            longitude
+        } = geoData.results[0];
+
+        // 2. Fetch weather data
+        const weatherUrl =
+            `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`;
+
+        const weatherRes = await fetch(weatherUrl);
+        const weatherData = await weatherRes.json();
+
+        if (!weatherRes.ok || !weatherData.current) {
+            throw new Error('Weather service failed');
+        }
+
+        const code = weatherData.current.weather_code;
+
+        // 3. Build response
+        const cleanPayload = {
+            location: `${name}, ${admin1 || ''}, ${country}`.replace(', ,', ','),
+            temperatureC: weatherData.current.temperature_2m,
+            humidityPercent: weatherData.current.relative_humidity_2m,
+            windSpeedKmh: weatherData.current.wind_speed_10m,
+            weatherCode: code,
+            condition: getWeatherDescription(code),
+            updatedAt: weatherData.current.time
+        };
+
+        // 4. Save in cache
+        cache.set(cacheKey, cleanPayload);
+
+        res.json({
+            source: 'open-meteo',
+            data: cleanPayload
+        });
+
+    } catch (err) {
+
+        console.error('Weather API error:', err);
+
+        res.status(502).json({
+            error: 'Upstream weather service unavailable'
+        });
+    }
+});
+
 
 
 app.get("/kick/", (req, res) => {
@@ -513,7 +611,13 @@ app.get("/kick/callback", async (req, res) => {
                 accessToken,
                 broadcasterID
             );
-
+const resubSubscription =
+    await subscribeToResubs(
+        accessToken,
+        broadcasterID
+    );
+	console.log("Resub subscription:", resubSubscription);
+console.log("Gift subscription:", subscribeToGiftSubs);
         console.log("");
         console.log(
             "======================================"
@@ -662,7 +766,20 @@ async function getCurrentUser(token) {
 // =====================================================
 // GET CHANNEL
 // =====================================================
+async function Sql_GetAllUsers(dbName) {
+  try {
+    const [rows] = await pool.query('SELECT * FROM `' + dbName +"`");
 
+//console.log(rows);
+
+return rows;
+
+  } catch (err) {
+	console.log(err);
+	
+	return ("something went wrong")
+  }
+}
 async function getChannel(token) {
 
     const url =
@@ -727,14 +844,62 @@ async function getChannel(token) {
 
 }
 
+async function subscribeToGiftSubs(token, broadcasterID) {
+
+    const body = {
+        broadcaster_user_id: Number(broadcasterID),
+        method: "webhook",
+
+        events: [
+            {
+                name: "channel.subscription.gifts",
+                version: 1
+            },
+            {
+                name: "channel.subscription.renewal",
+                version: 1
+            },
+            {
+                name: "channel.subscription.new",
+                version: 1
+            }
+        ]
+    };
+
+    console.log("SUBSCRIBING TO KICK EVENTS");
+
+    const response = await fetch(
+        "https://api.kick.com/public/v1/events/subscriptions",
+        {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+                Accept: "application/json"
+            },
+            body: JSON.stringify(body)
+        }
+    );
+
+    const result = await response.text();
+
+    console.log("STATUS:", response.status);
+    console.log("RESPONSE:", result);
+
+    if (!response.ok) {
+        throw new Error(
+            `Kick subscription failed: ${response.status} ${result}`
+        );
+    }
+
+    return result ? JSON.parse(result) : {};
+}
+
 // =====================================================
 // SUBSCRIBE TO GIFTED SUBSCRIPTIONS
 // =====================================================
 
-async function subscribeToGiftSubs(
-    token,
-    broadcasterID
-) {
+async function subscribeToGiftSubs2( token,broadcasterID) {
 
     // IMPORTANT:
     //
@@ -845,6 +1010,31 @@ async function subscribeToGiftSubs(
 // =====================================================
 // LIST SUBSCRIPTIONS
 // =====================================================
+async function subscribeToResubs(accessToken, broadcasterID) {
+
+    const response = await fetch(
+        "https://api.kick.com/public/v1/events/subscriptions",
+        {
+            method: "POST",
+            headers: {
+                "Authorization": `Bearer ${accessToken}`,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                broadcaster_user_id: Number(broadcasterID),
+                events: [
+                    {
+                        name: "channel.subscription.renewal",
+                        version: 1
+                    }
+                ],
+                method: "webhook"
+            })
+        }
+    );
+
+    return await response.json();
+}
 
 app.get(
     "/kick/subscriptions",
@@ -911,11 +1101,15 @@ app.get(
 // =====================================================
 app.get("/kick/webhook", (req, res) => {
     res.send("Kick webhook is online. Waiting for POST events.");
+	
+	
+
 });
 
 app.post(
     "/kick/webhook",
     async (req, res) => {
+var fdate=months[date.getMonth()] + "-" + date.getDate();
 
         console.log("");
         console.log(
@@ -978,8 +1172,12 @@ app.post(
         // =================================================
         // GIFTED SUBS
         // =================================================
-
-        if (
+if(eventType ==="channel.subscription.renewal" ){
+	 const data = req.body;
+	console.log(data)
+	
+}
+        else if (
             eventType ===
             "channel.subscription.gifts"
         ) {
@@ -1014,9 +1212,9 @@ const gifter_username = data.gifter?.username || "Unknown";
   */
 const numofsubs=data.giftees?.length ||0;
 var info= [{username:gifter_username, stickers:numofsubs,stars:numofsubs*10 }]
-
+ //await appendToJsonFile(request,response,fname,data)
  
-LogIt(checkname,info)
+LogIt(req, res,checkname,info)
             console.log(
                 "Recipients:"
             );
@@ -1058,7 +1256,7 @@ LogIt(checkname,info)
         // NEW SUB
         // =================================================
 
-        if (
+        else  if (
             eventType ===
             "channel.subscription.new"
         ) {
@@ -1067,12 +1265,15 @@ LogIt(checkname,info)
                 "NEW SUB:"
             );
 
+            const data = req.body;
             var gifter_username =data.subscriber?.username;
-			
-var info= [{username:gifter_username, stickers:1,stars:10 }]
-
+	
+//var kicks=[{username:data.sender.username,stars:tota;stars,sticker:data.gift.amount,id:"kick-bot",etad:fdate}];
+	
+var info= [{username:gifter_username, stickers:1,stars:10,id:"kick-bot",etad:fdate }]
+//LogIt(req, res,checkname,info)
  
-LogIt(checkname,info)			
+LogIt(req, res,checkname,info)			
 //add code for new SUB
             return;
 
@@ -1103,11 +1304,25 @@ LogIt(checkname,info)
 	if(eventType==="kicks.gifted"){
 		   const data =
                 req.body;
-		//console.log(data.sender.username +" : "+data.gift.amount);
-		var fsname="./logs/kicks_"+months[date.getMonth()]+date.getDate+".json";
-		var kicks=[{username:data.sender.username,kicks:data.gift.amount}];
+		console.log(data.sender.username +" : "+data.gift.amount);
 		
-		LogIt(fsname,kicks)
+		var fsname="./logs/kicks_"+months[date.getMonth()]+date.getDate+".json";
+		ensureFile(fsname);
+		var totalstars=data.gift.amount *10;
+	
+
+	var kicks=[{username:data.sender.username,stars:totalstars,sticker:data.gift.amount,id:"kick-bot",etad:fdate}];                         
+		/*
+		 let newData = {
+  username:usr,
+  stars:sar,
+  stickers:stick,
+  etad:fdate,
+  id:plat
+};
+LogIt(req, res,checkname,info)
+		*/
+		LogIt(req,res,fsname,kicks)
 	return; 
 	
 	}
@@ -1177,6 +1392,7 @@ async function ensureFile3(filePath, content) {
 
 {}
 // Usage
+
  const fdate2=months[date.getMonth()]+"-"+ date.getDate 
 const defaultName=[{
 username:"test",
@@ -1314,24 +1530,69 @@ app.listen(8080);
 //const coordinator = new FileCoordinator();
 const TARGET_FILE = checkname;
 
-// Simulating a burst of concurrent reads and writes
-/*
-coordinator.safeWrite(TARGET_FILE, JSON.stringify(defaultName));
-coordinator.safeRead(TARGET_FILE).then(data => console.log('Read 1 Result:', data));
-coordinator.safeWrite(TARGET_FILE, JSON.stringify({defaultName}));
-coordinator.safeRead(TARGET_FILE).then(data => console.log('Read 2 Result:', data));
-*/
+
+app.get('/active',(req,res)=>{
+	
+var activeUser ="";
+	RunningCurrently.forEach((user) =>{
+		
+//console.log(user.name);
+activeUser += user.name+",";
+
+//var checkname2= months[date.getMonth()]+"_"+streamer+"_vipboard2.json";		
+		
+	}
+);
+console.log(activeUser);
+
+	res.send(activeUser)
+	
+});
+
 app.post('/test',(req,res)=>{
 
+/*
+return an id if not already on  the list ... if on the list make sure it's the same as the last id. 
 
+*/
 
-var  streamers=req.body.streamer ?? "RoxxieToxxic";
-var checkname2= months[date.getMonth()]+"_"+streamers+"_vipboard2.json";
-var hist2="history_"+checkname2;
+	var streamers=req.body.streamer ?? "RoxxieToxxic";
+	var addre=req.body.address??null;
+	
+	var checkname2= months[date.getMonth()]+"_"+streamers+"_vipboard2.json";
+	var hist2="history_"+checkname2;
+	var addstreamer={name:streamers,address:addre};
+	//console.log()
 	
 	ensureFile(checkname2,defaultName );
 	ensureFile(hist2,defaultName);
-	res.send("Thank you!");
+	console.log(req.body.streamer);
+	
+		console.log("Length:" + RunningCurrently.length);
+	if(RunningCurrently.length >0){
+//	console.log("Length:" + RunningCurrently.length);
+	
+	const checkstraemer= RunningCurrently.findIndex(RunningCurrently=>RunningCurrently.name===streamers);
+	if(checkstraemer>-1){
+		
+		console.log(RunningCurrently);
+		res.send("Found");
+	}
+	else{
+		
+		RunningCurrently.push(addstreamer);
+		res.send("Not found");	
+	}
+	}
+	else{
+		
+			RunningCurrently.push(addstreamer);
+	}
+	console.log(RunningCurrently);
+	
+//	res.send("Thank you!");
+	
+	
 })
 app.get('/', (req, res) => {
     res.redirect('./public/nathan/?offline=true');
@@ -2011,7 +2272,7 @@ function saveLikes(username, likes){
 	fs1.appendFile(fileName, data, (err)=>{
 		
 		if(err){
-			console.log();
+			console.log(err);
 			
 		}
 		else{
@@ -2182,7 +2443,7 @@ var checkname2= months[date.getMonth()]+"_"+streamer+"_vipboard2.json";
 var hist2="history_"+checkname2;
 ensureFile(checkname2,defaultName );
 ensureFile(hist2,defaultName);
-console.log("Saving to:" +checkname2);
+//console.log("Saving to:" +checkname2);
 try{
 	var data = fs1.readFileSync(checkname2);
 	VipSave2(request,response,usr,sar,stick,streamer,plat)
@@ -2218,7 +2479,27 @@ function makeJsonValid(data,filename){
 }
 	
 }
+
 async function VipSave2(request,response,usr,sar,stick,streamer,plat){
+	
+
+var checkname2= months[date.getMonth()]+"_"+streamer+"_vipboard2.json";
+var hist2="history_"+checkname2;
+var fdate=months[date.getMonth()] + "-" + date.getDate();
+
+let newData2 = {
+  username:usr,
+  stars:sar,
+  stickers:stick,
+  etad:fdate,
+  id:plat
+};
+//console.log(newData2);
+
+	appendToJsonFile(request,response,checkname2, newData2)
+	insertData(request,response,checkname2, newData2)
+}
+async function VipSave22(request,response,usr,sar,stick,streamer,plat){
 
 
 var checkname2= months[date.getMonth()]+"_"+streamer+"_vipboard2.json";
@@ -2387,35 +2668,159 @@ error = false;
 
 }
 
+async function appendToJsonFile(request, response, filePath, newData) {
+    // Get the previous operation for this file
+    const previous = fileQueues.get(filePath) || Promise.resolve();
+    const sf = require("fs/promises");
+	
+    // Queue this operation after the previous one
+    const current = previous.catch(() => {}).then(async () => {
+        try {
+            let jsonArray=[];
 
-async function appendToJsonFile(filePath, newData) {
-  try {
-    let jsonArray = [];
+            try {
+                const fileContent = await sf.readFile(filePath, "utf8");
+
+                if (fileContent.trim()) {
+                    const parsedData = JSON.parse(fileContent);
+
+                    if (Array.isArray(parsedData)) {
+                        jsonArray = parsedData;
+                    } else if (
+                        parsedData &&
+                        typeof parsedData === "object"
+                    ) {
+                        jsonArray = [parsedData];
+                    } else {
+                        throw new Error(
+                            "JSON file must contain an array or object."
+                        );
+                    }
+                }
+            } catch (error) {
+                if (error.code !== "ENOENT") {
+                    throw error;
+                }
+            }
+
+            // Append the new entry
+//            jsonArray.push(newData); 
+
+if (Array.isArray(newData)) {
+    jsonArray.push(...newData);
+} else {
+    jsonArray.push(newData);
+}
+
+            // Save the updated file
+            await sf.writeFile(
+                filePath,
+                JSON.stringify(jsonArray, null, 2),
+                "utf8"
+            );
+
+            /* console.log(
+                `[${new Date().toISOString()}] Saved: ${filePath} | Entries: ${jsonArray.length}`
+            );
+*/
+
+            if (response && !response.headersSent) {
+                response.json({
+                    success: true,
+                    count: jsonArray.length
+                });
+            }
+        } catch (error) {
+            console.error(
+                `JSON operation failed: ${filePath}`,
+                error
+            );
+
+            if (response && !response.headersSent) {
+                response.status(500).json({
+                    success: false,
+                    error: error.message
+                });
+            }
+        }
+    });
+
+    // Register this operation immediately so the next request waits
+    fileQueues.set(filePath, current);
 
     try {
-      // 1. Read the existing file
-      const fileContent = await readFile(filePath, 'utf-8');
-      
-      // 2. Parse it into a JavaScript array (if it's not empty)
-      if (fileContent.trim()) {
-        jsonArray = JSON.parse(fileContent);
-      }
-    } catch (readError) {
-      // If the file doesn't exist, we start with an empty array
-      if (readError.code !== 'ENOENT') throw readError;
+        await current;
+    } finally {
+        // Remove the queue entry only when this is still the last job
+        if (fileQueues.get(filePath) === current) {
+            fileQueues.delete(filePath);
+        }
     }
+	
+	
+	
+}
 
-    // 3. Push the new object or item into the array
-    jsonArray.push(newData);
 
-    // 4. Write the updated array back to the file
-    // (The null and 2 parameters format it with clean spacing)
-    await writeFile(filePath, JSON.stringify(jsonArray, null, 2), 'utf-8');
-    
-    console.log('JSON data successfully appended!');
-  } catch (error) {
-    console.error('Error handling JSON file:', error);
-  }
+
+async function appendToJsonFile2(request, response, filePath, newData) {
+    const sf = require("fs/promises");
+
+    try {
+        let jsonArray = [];
+
+        try {
+            const fileContent = await sf.readFile(filePath, "utf8");
+
+            if (fileContent.trim()) {
+                const parsedData = JSON.parse(fileContent);
+
+                if (Array.isArray(parsedData)) {
+                    jsonArray = parsedData;
+                } else if (parsedData && typeof parsedData === "object") {
+                    // Convert an existing object into an array
+                    jsonArray = [parsedData];
+                } else {
+                    throw new Error("JSON file must contain an array or object.");
+                }
+            }
+        } catch (readError) {
+            if (readError.code !== "ENOENT") {
+                throw readError;
+            }
+            // File doesn't exist; start with an empty array
+            jsonArray = [];
+        }
+
+        // Append the new data
+        jsonArray.push(newData);
+
+        // Save the updated JSON array
+        await sf.writeFile(
+            filePath,
+            JSON.stringify(jsonArray, null, 2),
+            "utf8"
+        );
+
+        console.log("JSON data successfully appended! "+filePath);
+
+        if (response && !response.headersSent) {
+            response.json({
+                success: true,
+                count: jsonArray.length
+            });
+        }
+
+    } catch (error) {
+        console.error("Error handling JSON file:", error);
+
+        if (response && !response.headersSent) {
+            response.status(500).json({
+                success: false,
+                error: error.message
+            });
+        }
+    }
 }
 
 async function GetDataClean(urls,req,res){
@@ -2470,6 +2875,7 @@ let headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,/;q=0.8,application/signed-exchange;v=b3;q=0.9","Accept-Language": "en,en-US;q=0.9","Cookie":cookies2}; 
 			
 	
+	//console.log(targetUrl);
 	
 	 var json = fetch ( targetUrl,{headers})
         .then (blob => blob.json ())
@@ -2526,18 +2932,31 @@ async function AddNew2(id,name,stars,stickers){
     }
 	
 }
-function LogIt(fname,data){
+async function LogIt(request,response,fname,data){
+
 	var data2=JSON.stringify(data);
-	console.log(data2);
-// fix this part... read json file first then push 
-appendToJsonFile(fname,data)
-/*
-	 fs1.appendFile(checkname,
-	  `${data2}`
-	,()=>{
-	 //console.log('Successfully saved');
-	})
-*/
+    await appendToJsonFile(request,response,fname,data)
+	// add to sql;
+	insertData(request,response,fname,data)
+}
+
+async function ifsqlexist(dbname){
+	
+	var sqlcreate =  "CREATE TABLE "+dbname+" (id2 INT(2) PRIMARY KEY AUTO_INCREMENT,id VARCHAR(200),username VARCHAR(30) NOT NULL UNIQUE,stickers INT null,stars INT NOT NULL,notes VARCHAR(200) NOT NULL, etadVARCHAR(50) NOT NULL)";
+
+
+  const connection = await mysql.createConnection({
+	  host: 'localhost',
+	  user: 'root',
+	  password: 'james1234',
+	  database: 'test',
+	  waitForConnections: true,
+	  connectionLimit: 10
+  });
+		
+		const [result] = await connection.execute(sqlcreate);
+		console.log(results);
+		
 	
 }
 
@@ -2546,8 +2965,8 @@ async function checkiftest(dbname){
 
   const connection = await mysql.createConnection({
 	  host: 'localhost',
-	  user: '',
-	  password: '',
+	  user: 'root',
+	  password: 'james1234',
 	  dwaitForConnections: true,
 	  database: 'test',
 	  connectionLimit: 10
@@ -2585,8 +3004,8 @@ console.log("here");
 
     const connection = await mysql.createConnection({
         host: 'localhost',
-        user: '',
-        password: '',
+        user: 'root',
+        password: 'james1234',
         database: 'test'
     });
 
@@ -2641,18 +3060,4 @@ console.log("here");
 
         await connection.end();
     }
-}
-async function Sql_GetAllUsers(dbName) {
-  try {
-    const [rows] = await pool.query('SELECT * FROM `' + dbName +"`");
-
-//console.log(rows);
-
-return rows;
-
-  } catch (err) {
-	console.log(err);
-	
-	return ("something went wrong")
-  }
 }
